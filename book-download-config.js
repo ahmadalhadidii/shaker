@@ -1,3 +1,2 @@
-// Set this only after deploying the Google Apps Script web app and testing it.
-// Public endpoint URL only; never put passwords, API keys or private credentials here.
-window.BOOK_DOWNLOAD_ENDPOINT = '';
+// Public Google Apps Script web app endpoint. No credentials here.
+window.BOOK_DOWNLOAD_ENDPOINT = "https://script.google.com/macros/s/AKfycbzOCxwHgZKA5gBmq-kDSutwtAqA0RVpeCkysr_-4-pdrELFA4zAn61w2i1wfqtphPjF/exec";
