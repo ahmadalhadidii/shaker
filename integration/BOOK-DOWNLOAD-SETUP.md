@@ -1,22 +1,23 @@
-# Book downloads — Google Sheets integration
+# Book downloads — Google Sheets / private Drive integration
 
-This implementation replaces the email workflow. The current GitHub Pages site requires name, telephone, email, professional status, employer/university, and consent. It will not claim success or initiate a download unless the service confirms the registration.
+The bilingual website validates the required registration form, waits for a confirmed Google Sheets write, then retrieves the requested PDF in 4 MiB chunks using a short-lived signed grant. The browser assembles a PDF Blob and triggers the download locally. Visitors are never redirected to Google Drive. A manual download link is shown if a browser blocks automatic saving. No email is sent.
 
-## Setup (one-time)
-1. Create a private Google Sheet named **Shaker — Book Downloads**. Do not share it publicly. Open Extensions > Apps Script.
-2. Copy the entire `google-apps-script.gs` file into the Apps Script editor (Code.gs).
-3. Open Project Settings > Script properties. Add these properties:
-   - `SHEET_ID`: the ID between /d/ and /edit in the Google Sheet URL.
-   - `BOOK_PROMPT_ENGINEERING_URL`: HTTPS download URL for the first PDF.
-   - `BOOK_DESIGN_CONCEPT_URL`: HTTPS download URL for the second PDF.
-   - `BOOK_DIGITAL_TRANSFORMATION_URL`: HTTPS download URL for the third PDF.
-   Book links must permit the intended recipients to download the files. For a basic Google Drive implementation, use owner-authorized shared download links. Test from a signed-out browser. A permanent shared link can be forwarded and bypasses the registration form; do not use this method when strict access control is required. Private object storage with short-lived signed URLs is the alternative.
-4. In Apps Script, run `setupRegister` once and approve the spreadsheet permissions. This creates the Downloads tab.
-5. Deploy > New deployment > Web app. Execute as Me; Who has access: Anyone. If your Workspace administrator prohibits anonymous web apps, use an approved server instead.
-6. Copy the deployed /exec URL into `book-download-config.js`, setting window.BOOK_DOWNLOAD_ENDPOINT. Commit that change to GitHub.
-7. Test all three books, both languages, all three professional-status branches, including an iPhone/mobile browser. Submit test data only, verify the row and download, and delete the test records. If cross-origin requests fail, do not change to no-cors, which cannot confirm that a row was saved. Use a CORS-enabled backend/proxy instead.
+## One-time setup
+1. Open the owner's private spreadsheet > Extensions > Apps Script. Paste the entire contents of `google-apps-script.gs` into Code.gs.
+2. Upload the three final PDF files to the owner's Google Drive; leave access Restricted. Copy each file ID from its Drive link (between /d/ and /view).
+3. In Apps Script > Project Settings > Script properties add:
+   - SHEET_ID: the ID of the owner's spreadsheet (between /d/ and /edit).
+   - BOOK_PROMPT_ENGINEERING_FILE_ID: first PDF ID.
+   - BOOK_DESIGN_CONCEPT_FILE_ID: second PDF ID.
+   - BOOK_DIGITAL_TRANSFORMATION_FILE_ID: third PDF ID.
+   The files must be accessible to the account deploying the script. Do not put these IDs or secrets into the public site config. Use PDFs no larger than 100 MiB; optimize large print files for web delivery.
+4. In the Apps Script editor, Services > + > Drive API > Add. For a standard Google Cloud project also enable Drive API in that project. The code uses DriveApp for file metadata and the authenticated Drive REST API for byte ranges.
+5. Run setupRegister and approve requested Google permissions. It creates/formats the Downloads tab, and generates a private token signing secret automatically. Existing matching data is retained.
+6. Deploy > New deployment > Web app. Execute as Me; Who has access: Anyone. Copy the URL ending /exec. If anonymous web apps are disallowed by the administrator, use a different approved backend.
+7. Set window.BOOK_DOWNLOAD_ENDPOINT in the public repository's book-download-config.js to the /exec URL only. No Google credentials or file sharing URLs belong in that file.
+8. Test in a signed-out browser, both languages, every book and every role. Confirm that a valid submission produces one spreadsheet row and a correct PDF, invalid submissions do not, retries do not duplicate rows, and a missing/expired token does not release a PDF. Verify Safari/iOS; a manual in-page download link is provided for browsers that block asynchronous automatic downloads. Delete test rows. If cross-origin POST/redirect handling fails, use an approved CORS-enabled proxy; do not use no-cors.
 
-## Data and reporting
-Every successful new request adds one row with timestamp, book, name, phone, email, professional status, employer or university, language and consent. Retries with the same request ID do not create duplicate records. A new request by the same person is recorded separately. The status indicates that a download link was issued, not that the browser completed transferring the PDF. Filter by book or email, use pivot tables for totals, and export via File > Download > Microsoft Excel (.xlsx). Keep the sheet private, limit access to authorized staff, and set an appropriate retention period. No credentials, live visitor data or PDFs are placed in the public GitHub repository.
+## Reporting and privacy
+The register records each accepted request (date, book, name, phone, email, role, institution, consent and language). It records download authorization, not proof that the visitor saved or opened the file. A new registration by the same visitor is counted separately; retrying the same request ID does not create an extra row. Export via File > Download > Microsoft Excel (.xlsx). Keep the spreadsheet and PDFs restricted, and limit retention and staff access. The public endpoint can be abused by automated registrations; add rate limiting or CAPTCHA before a high-volume public campaign. Apps Script and Drive API quotas apply. The signed grant expires after 30 minutes; it is a bearer grant and can be reused until expiry. No system can prevent redistribution of a saved PDF.
 
-Google Drive links may show a preview or a download confirmation rather than starting the download automatically. For strict access control and verifiable link-access counts, migrate the PDF storage to private storage and issue short-lived signed links via the backend. The script is a prototype for low-volume usage and should be tested and protected against automated spam before a public campaign.
+The repository contains the implementation, not an activated Google deployment. The owner must configure the script properties, grant Google permissions and deploy the web app before the website can save or deliver files.
