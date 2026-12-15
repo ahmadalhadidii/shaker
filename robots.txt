@@ -1,3 +1,2 @@
 User-agent: *
-Allow: /
-Sitemap: https://ahmadalhadidii.github.io/shaker/sitemap.xml
+Disallow: /

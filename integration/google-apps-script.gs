@@ -1,7 +1,7 @@
 /**
  * Shaker Khulief — publication request register
  * Deploy as a Google Apps Script web app (execute as owner; access: anyone).
- * Set SHEET_ID and the three private Drive file IDs listed in the setup guide.
+ * Accept requests only from the configured Cloudflare gateway.
  * No email is sent. No user data is returned to the browser.
  */
 const BOOKS = {
@@ -31,7 +31,7 @@ function signature_(payload) {
   return Utilities.base64EncodeWebSafe(Utilities.computeHmacSha256Signature(payload,secret_())).replace(/=+$/,'');
 }
 function grant_(bookId, file) {
-  const payload = Utilities.base64EncodeWebSafe(JSON.stringify({bookId,id:file.id,size:file.size,version:file.version,exp:Date.now()+30*60*1000}),Utilities.Charset.UTF_8).replace(/=+$/,'');
+  const payload = Utilities.base64EncodeWebSafe(JSON.stringify({bookId,fileKey:signature_(file.id),size:file.size,version:file.version,exp:Date.now()+20*60*1000}),Utilities.Charset.UTF_8).replace(/=+$/,'');
   return payload+'.'+signature_(payload);
 }
 function readGrant_(token) {
@@ -45,13 +45,15 @@ function readGrant_(token) {
   const p = JSON.parse(Utilities.newBlob(Utilities.base64DecodeWebSafe(parts[0]+'='.repeat((4-parts[0].length%4)%4))).getDataAsString('UTF-8'));
   if (p.exp < Date.now() || !Object.prototype.hasOwnProperty.call(BOOKS,p.bookId)) throw new Error('Expired token');
   const file=privateBook_(p.bookId);
-  if (file.id!==p.id || file.size!==p.size || file.version!==p.version) throw new Error('File changed');
+  if (signature_(file.id)!==p.fileKey || file.size!==p.size || file.version!==p.version) throw new Error('File changed');
   return file;
 }
 function downloadChunk_(p) {
-  const f=readGrant_(p.token);
+  let f;
+  try { f = readGrant_(p.token); } catch { return output_({ok:false,error:'grant_invalid'}); }
   const start=p.offset;
   if (!Number.isSafeInteger(start) || start<0 || start>=f.size || start%CHUNK_BYTES!==0) throw new Error('Bad offset');
+  if (!takeBudget_('chunk', 120, 2000)) return output_({ok:false,error:'busy'});
   const end=Math.min(start+CHUNK_BYTES,f.size)-1;
   const res=UrlFetchApp.fetch('https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(f.id)+'?alt=media&supportsAllDrives=true',{
     headers:{Authorization:'Bearer '+ScriptApp.getOAuthToken(),Range:'bytes='+start+'-'+end},
@@ -73,7 +75,7 @@ function text_(v, max) {
 }
 function safeCell_(s) {
   // Keep user input as text, including phone numbers and formula-like strings.
-  return "'" + String(s);
+  return s ? "'" + String(s) : '';
 }
 function register_() {
   const spreadsheetId = PropertiesService.getScriptProperties().getProperty('SHEET_ID');
@@ -103,47 +105,95 @@ function setupRegister() {
   if (!props.getProperty('DOWNLOAD_TOKEN_SECRET')) props.setProperty('DOWNLOAD_TOKEN_SECRET',Utilities.getUuid()+Utilities.getUuid()+Utilities.getUuid());
 }
 function doGet() {
-  return output_({service:'publication-downloads',ready:!!register_()});
+  return output_({service:'publication-downloads'});
 }
+
+function gatewayAuthorized_(provided) {
+  const secret = PropertiesService.getScriptProperties().getProperty('GATEWAY_SHARED_SECRET');
+  if (!secret || secret.length < 32 || typeof provided !== 'string' || provided.length !== secret.length) return false;
+  let difference = 0;
+  for (let i = 0; i < secret.length; i++) difference |= secret.charCodeAt(i) ^ provided.charCodeAt(i);
+  return difference === 0;
+}
+
+function takeBudget_(kind, perMinute, perDay) {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(3000)) return false;
+  try {
+    const properties = PropertiesService.getScriptProperties();
+    const key = 'PUBLICATION_BUDGET_' + kind;
+    const budget = JSON.parse(properties.getProperty(key) || '{}');
+    const minute = Math.floor(Date.now() / 60000);
+    const day = Math.floor(minute / 1440);
+    const perMinuteCount = budget.minute === minute ? budget.minuteCount : 0;
+    const perDayCount = budget.day === day ? budget.dayCount : 0;
+    if (perMinuteCount >= perMinute || perDayCount >= perDay) return false;
+    properties.setProperty(key, JSON.stringify({
+      minute, day, minuteCount: perMinuteCount + 1, dayCount: perDayCount + 1
+    }));
+    return true;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
 function doPost(e) {
-  let requestId = '';
   let lock = null;
   try {
-    if (!e || !e.postData || !e.postData.contents || e.postData.contents.length > 6000) return output_({ok:false,error:'invalid_request'});
+    if (!e?.postData?.contents || e.postData.contents.length > 6000) {
+      return output_({ok:false,error:'invalid_request'});
+    }
     const p = JSON.parse(e.postData.contents);
-    if (p.action==='chunk') return downloadChunk_(p);
-    requestId = text_(p.requestId,100);
-    if (!/^[a-zA-Z0-9-]{12,100}$/.test(requestId)) throw new Error('Invalid request ID');
+    if (!p || !gatewayAuthorized_(p.gatewaySecret)) return output_({ok:false,error:'unauthorized'});
+    if (p.action === 'health') return output_({ok:true,protocol:'gateway-v1'});
+    if (p.action === 'chunk') return downloadChunk_(p);
+    if (p.action !== 'register') return output_({ok:false,error:'invalid_request'});
+    const requestId = text_(p.requestId,100);
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9-]{11,99}$/.test(requestId)) throw new Error('Invalid request ID');
     const bookId = text_(p.book,60), occupation = text_(p.occupation,30);
-    if (!Object.prototype.hasOwnProperty.call(BOOKS,bookId) || !Object.prototype.hasOwnProperty.call(ROLES,occupation)) throw new Error('Invalid selection');
-    if (p.consent !== 'on' && p.consent !== true) throw new Error('Consent required');
-    const name = text_(p.name,120), institution = text_(p.institution,180);
+    if (!Object.prototype.hasOwnProperty.call(BOOKS,bookId) || !Object.prototype.hasOwnProperty.call(ROLES,occupation)) {
+      throw new Error('Invalid selection');
+    }
+    if (p.consent !== true) throw new Error('Consent required');
+    const name = text_(p.name,120);
+    const institution = p.institution ? text_(p.institution,180) : '';
     const email = text_(p.email,254).toLowerCase();
-    const phone = text_(p.phone,32);
-    const digits = phone.replace(/[٠-٩]/g,c=>String(c.charCodeAt(0)-1632)).replace(/[۰-۹]/g,c=>String(c.charCodeAt(0)-1776)).replace(/[\s()+.\-]/g,'');
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !/^\d{7,20}$/.test(digits)) throw new Error('Invalid contact');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error('Invalid email');
     const lang = p.lang === 'en' ? 'en' : 'ar';
-    const book = BOOKS[bookId];
+    if (!takeBudget_('register', 30, 400)) return output_({ok:false,error:'busy'});
+
     const file = privateBook_(bookId);
     const token = grant_(bookId,file);
     const sh = register_();
-    if (!sh) return output_({ok:false,requestId,error:'register_not_configured'});
+    if (!sh) return output_({ok:false,error:'unavailable'});
     lock = LockService.getScriptLock();
-    lock.waitLock(15000);
+    if (!lock.tryLock(5000)) return output_({ok:false,error:'busy'});
     const last = sh.getLastRow();
-    const previous = last > 1 ? sh.getRange(2,1,last-1,1).createTextFinder(requestId).matchEntireCell(true).findNext() : null;
-    if (previous) {
-      const row = sh.getRange(previous.getRow(),1,1,HEADERS.length).getDisplayValues()[0];
-      if (row[2] !== bookId || row[6].toLowerCase() !== email) return output_({ok:false,requestId,error:'request_conflict'});
+    if (last > 1) {
+      const idCell = sh.getRange(2,1,last-1,1).createTextFinder(requestId).matchEntireCell(true).findNext();
+      if (idCell) {
+        const previous = sh.getRange(idCell.getRow(),3,1,5).getDisplayValues()[0];
+        if (previous[0] !== bookId || previous[4].toLowerCase() !== email) {
+          return output_({ok:false,error:'request_conflict'});
+        }
+      } else {
+        const matchingEmails = sh.getRange(2,7,last-1,1).createTextFinder(email).matchEntireCell(true).findAll();
+        const existing = matchingEmails.some(cell => sh.getRange(cell.getRow(),3).getValue() === bookId);
+        if (!existing) appendRegistration_(sh, requestId, bookId, name, email, occupation, institution, lang);
+      }
     } else {
-      sh.appendRow([requestId,new Date(),bookId,book.title,safeCell_(name),safeCell_(phone),safeCell_(email),ROLES[occupation],safeCell_(institution),lang,'Yes','Download authorized']);
-      SpreadsheetApp.flush();
+      appendRegistration_(sh, requestId, bookId, name, email, occupation, institution, lang);
     }
-    // Only release a short-lived download grant after the row has been saved.
-    return output_({ok:true,requestId,token,filename:file.filename,size:file.size,chunkSize:CHUNK_BYTES});
-  } catch (err) {
-    return output_({ok:false,requestId,error:'request_failed'});
+    SpreadsheetApp.flush();
+    return output_({ok:true,requestId,token,size:file.size,chunkSize:CHUNK_BYTES});
+  } catch {
+    return output_({ok:false,error:'request_failed'});
   } finally {
     if (lock && lock.hasLock()) lock.releaseLock();
   }
+}
+
+function appendRegistration_(sheet, requestId, bookId, name, email, occupation, institution, lang) {
+  sheet.appendRow([requestId,new Date(),bookId,BOOKS[bookId].title,safeCell_(name),'',safeCell_(email),
+    ROLES[occupation],safeCell_(institution),lang,'Yes','Download authorized']);
 }

@@ -1,0 +1,12 @@
+/dist/
+/.wrangler/
+/node_modules/
+/PROJECT_AUDIT_REPORT.md
+.env
+.env.*
+.dev.vars
+.dev.vars.*
+*.pem
+*.key
+*.p12
+*.pfx

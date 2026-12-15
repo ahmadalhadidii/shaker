@@ -1,20 +1,22 @@
 /* Stream authorized publication downloads. No persistent storage or visitor data. */
-const ENDPOINT="https://script.google.com/macros/s/AKfycbzOCxwHgZKA5gBmq-kDSutwtAqA0RVpeCkysr_-4-pdrELFA4zAn61w2i1wfqtphPjF/exec";
+importScripts("./book-download-config.js");
+const ENDPOINT=globalThis.BOOK_DOWNLOAD_ENDPOINT;
 const CHUNK=4*1024*1024, jobs=new Map();
 self.addEventListener('install',e=>e.waitUntil(self.skipWaiting()));
 self.addEventListener('activate',e=>e.waitUntil(self.clients.claim()));
 self.addEventListener('message',e=>{
  const p=e.data||{},port=e.ports[0];
- if(p.type!=='book-download'||!port)return;
+ if(p.type!=='book-download'||!port||!e.source?.url||new URL(e.source.url).origin!==self.location.origin)return;
  for(const [key,j] of jobs)if(j.expires<Date.now())jobs.delete(key);
- if(!/^[a-z0-9-]{12,100}$/i.test(p.id)||typeof p.token!=='string'||p.token.length>1500||!Number.isSafeInteger(p.size)||p.size<5||p.size>100*1024*1024||!['prompt-engineering','design-concept','digital-transformation'].includes(p.book)){port.postMessage({ok:false});return}
+ if(jobs.size>=20||!/^[a-z0-9-]{12,100}$/i.test(p.id)||typeof p.token!=='string'||p.token.length>1500||!Number.isSafeInteger(p.size)||p.size<5||p.size>100*1024*1024||!['prompt-engineering','design-concept','digital-transformation'].includes(p.book)){port.postMessage({ok:false});return}
  jobs.set(p.id,{token:p.token,size:p.size,book:p.book,expires:Date.now()+30000});
  port.postMessage({ok:true});
 });
 async function chunk(job,offset,signal){
  for(let attempt=0;attempt<3;attempt++){
   try{
-   const response=await fetch(ENDPOINT,{method:'POST',headers:{'Content-Type':'text/plain;charset=UTF-8'},body:JSON.stringify({action:'chunk',token:job.token,offset}),redirect:'follow',credentials:'omit',cache:'no-store',signal});
+   const response=await fetch(ENDPOINT,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'chunk',token:job.token,offset}),redirect:'error',credentials:'omit',cache:'no-store',signal:AbortSignal.any([signal,AbortSignal.timeout(45000)])});
+   if(response.status===410)return Promise.reject(Error('Grant expired'));
    if(!response.ok)throw Error('HTTP '+response.status);
    const p=await response.json();
    if(p.ok!==true||p.offset!==offset||typeof p.base64!=='string')throw Error('Invalid chunk');
@@ -27,10 +29,12 @@ async function chunk(job,offset,signal){
 }
 self.addEventListener('fetch',e=>{
  const u=new URL(e.request.url),prefix=new URL('__book_download__/',self.registration.scope).pathname;
- if(u.origin!==self.location.origin||!u.pathname.startsWith(prefix))return;
- const id=u.pathname.slice(prefix.length).replace(/\.pdf$/,'');
+ if(e.request.method!=='GET'||u.origin!==self.location.origin||!u.pathname.startsWith(prefix))return;
+ const match=/^([a-z0-9-]{12,100})\.pdf$/i.exec(u.pathname.slice(prefix.length));
+ if(!match)return;
+ const id=match[1];
  const job=jobs.get(id);
- if(!job||job.expires<Date.now()){e.respondWith(new Response('Download expired. Return to the form.',{status:410}));return}
+ if(!job||job.expires<Date.now()){e.respondWith(new Response('Download expired. Return to the form.',{status:410,headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}}));return}
  jobs.delete(id);
  const abort=new AbortController(),pending=new Map();let next=0,offset=0;
  function fill(){while(next<job.size&&pending.size<3){const n=next;next+=CHUNK;pending.set(n,chunk(job,n,abort.signal).then(bytes=>({bytes}),error=>({error})))}}
