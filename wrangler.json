@@ -5,9 +5,10 @@
   "compatibility_date": "2026-12-06",
   "assets": {
     "directory": "./dist",
+    "binding": "ASSETS",
     "html_handling": "auto-trailing-slash",
     "not_found_handling": "none",
-    "run_worker_first": ["/api/publications", "/api/publications/*"]
+    "run_worker_first": ["/api/publications", "/api/publications/*", "/media-library/video-*"]
   },
   "ratelimits": [
     { "name": "REGISTRATION_LIMIT", "namespace_id": "357101", "simple": { "limit": 8, "period": 60 } },

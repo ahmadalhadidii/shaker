@@ -1,12 +1,13 @@
 import { createHash } from 'node:crypto';
-import { cp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 
 const root = new URL('./', import.meta.url);
 const output = new URL('dist/', root);
 const branch = process.env.WORKERS_CI_BRANCH || process.env.CF_PAGES_BRANCH;
-const origin = (!branch || branch === 'main') && process.env.SITE_PREVIEW !== '1' && process.env.SITE_ORIGIN?.trim();
+const staging = process.env.SITE_PREVIEW === '1';
+const origin = (!branch || branch === 'main') && !staging && process.env.SITE_ORIGIN?.trim();
 const preview = !origin;
-const siteKey = (!branch || branch === 'main') ? process.env.TURNSTILE_SITE_KEY?.trim() || '' : '';
+const siteKey = (!branch || branch === 'main' || staging) ? process.env.TURNSTILE_SITE_KEY?.trim() || '' : '';
 if (siteKey && !/^[A-Za-z0-9_-]{10,100}$/.test(siteKey)) throw new Error('Invalid TURNSTILE_SITE_KEY');
 if (!preview && !siteKey) throw new Error('Set TURNSTILE_SITE_KEY for production');
 if (origin && !/^https:\/\/[^/]+$/.test(origin)) {
@@ -22,6 +23,12 @@ if (origin) {
 const read = path => readFile(new URL(path, root), 'utf8');
 const emit = (path, data) => writeFile(new URL(path, output), data);
 const copy = path => cp(new URL(path, root), new URL(path, output));
+const videoSizes = JSON.parse(await read('archive-video-sizes.json'));
+for (const [name, size] of Object.entries(videoSizes)) {
+  if ((await stat(new URL('media-library/' + name, root))).size !== size) {
+    throw new Error('Update archive-video-sizes.json for ' + name);
+  }
+}
 const fileNames = await readdir(output).catch(error => {
   if (error.code === 'ENOENT') return [];
   throw error;
@@ -102,7 +109,9 @@ await emit('book-download-config.js', (await read('book-download-config.js')).re
   'BOOK_TURNSTILE_SITE_KEY = ' + JSON.stringify(siteKey) + ';'));
 for (let number = 1; number <= 12; number++) {
   const id = String(number).padStart(2, '0');
-  await copy('media-library/video-' + id + '.mp4');
+  const video = 'video-' + id + '.mp4';
+  if (!Object.hasOwn(videoSizes, video)) throw new Error('Missing archive video size for ' + video);
+  await copy('media-library/' + video);
   await copy('media-library/poster-' + id + '.webp');
 }
 console.log('Built dist with ' + embedded.size + ' deduplicated photos (' + (preview ? 'preview' : 'production') + ').');

@@ -1,3 +1,5 @@
+import { isArchiveVideo, serveArchiveVideo } from './archive-video.mjs';
+
 const apiPath = '/api/publications';
 const maxRequestBytes = 8192;
 const maxPDFBytes = 100 * 1024 * 1024;
@@ -155,6 +157,7 @@ async function publications(request, env, url) {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    if (isArchiveVideo(url.pathname)) return serveArchiveVideo(request, env.ASSETS);
     if (url.pathname !== apiPath) return reply(404, { ok: false, error: 'not_found' });
     try {
       return await publications(request, env, url);
