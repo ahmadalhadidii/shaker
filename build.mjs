@@ -62,7 +62,7 @@ if (origin) {
   await emit('sitemap.xml', (await read('sitemap.xml')).replace('SITE_ORIGIN', origin));
 }
 await emit('robots.txt', preview ? await read('robots.txt') :
-  'User-agent: *\nAllow: /\nSitemap: ' + origin + '/sitemap.xml\n');
+  'User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /__book_download__/\nSitemap: ' + origin + '/sitemap.xml\n');
 
 const hashes = [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/g)]
   .map(match => match[1].replace(/\r\n?/g, '\n'))
