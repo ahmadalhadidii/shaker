@@ -155,6 +155,8 @@ function doPost(e) {
       throw new Error('Invalid selection');
     }
     const name = text_(p.name,120);
+    const phone = text_(p.phone,32);
+    if (!/^\d{7,20}$/.test(phone.replace(/[\u0660-\u0669]/g,c=>String(c.charCodeAt(0)-1632)).replace(/[\u06f0-\u06f9]/g,c=>String(c.charCodeAt(0)-1776)).replace(/[\s()+.\-]/g,''))) throw new Error('Invalid phone');
     const institution = p.institution ? text_(p.institution,180) : '';
     const email = text_(p.email,254).toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error('Invalid email');
@@ -178,10 +180,10 @@ function doPost(e) {
       } else {
         const matchingEmails = sh.getRange(2,7,last-1,1).createTextFinder(email).matchEntireCell(true).findAll();
         const existing = matchingEmails.some(cell => sh.getRange(cell.getRow(),3).getValue() === bookId);
-        if (!existing) appendRegistration_(sh, requestId, bookId, name, email, occupation, institution, lang);
+        if (!existing) appendRegistration_(sh, requestId, bookId, name, phone, email, occupation, institution, lang);
       }
     } else {
-      appendRegistration_(sh, requestId, bookId, name, email, occupation, institution, lang);
+      appendRegistration_(sh, requestId, bookId, name, phone, email, occupation, institution, lang);
     }
     SpreadsheetApp.flush();
     return output_({ok:true,requestId,token,size:file.size,chunkSize:CHUNK_BYTES});
@@ -192,7 +194,7 @@ function doPost(e) {
   }
 }
 
-function appendRegistration_(sheet, requestId, bookId, name, email, occupation, institution, lang) {
-  sheet.appendRow([requestId,new Date(),bookId,BOOKS[bookId].title,safeCell_(name),'',safeCell_(email),
+function appendRegistration_(sheet, requestId, bookId, name, phone, email, occupation, institution, lang) {
+  sheet.appendRow([requestId,new Date(),bookId,BOOKS[bookId].title,safeCell_(name),safeCell_(phone),safeCell_(email),
     ROLES[occupation],safeCell_(institution),lang,'','Download authorized']);
 }

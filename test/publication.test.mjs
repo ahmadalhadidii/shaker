@@ -26,7 +26,7 @@ function request(body) {
 
 function registration(book = books[0]) {
   return { action: 'register', book, requestId: 'fixture-id-00001', lang: 'en',
-    name: 'Test Reader', email: 'reader@example.invalid', occupation: 'student', challenge: 'fixture' };
+    name: 'Test Reader', phone: '+1 202 555 0100', email: 'reader@example.invalid', occupation: 'student', challenge: 'fixture' };
 }
 
 test('gateway handles registration and chunks for every publication and masks upstream data', async () => {
@@ -46,6 +46,11 @@ test('gateway handles registration and chunks for every publication and masks up
       return new Response(null, { status: 302, headers: { Location: 'https://script.googleusercontent.com/fixture' } });
     }
     assert.equal(host, 'script.googleusercontent.com');
+    assert.equal(options.method, 'GET');
+    assert.equal(options.body, undefined);
+    if (new URL(url).pathname === '/fixture') {
+      return new Response(null, { status: 302, headers: { Location: '/content' } });
+    }
     const input = calls.at(-1);
     if (input.action === 'health') return Response.json({ ok: true, protocol: 'gateway-v1' });
     if (input.action === 'chunk') return input.token === 'expired.fixture'
@@ -138,7 +143,7 @@ test('Apps Script authenticates the gateway, deduplicates and binds the opaque g
   }
   assert.equal(rows.length, 3);
   assert.equal(rows[0][4], "'Test Reader");
-  assert.equal(rows[0][5], '');
+  assert.equal(rows[0][5], "'+1 202 555 0100");
   assert.equal(rows[0][8], '');
 });
 

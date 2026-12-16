@@ -47,23 +47,32 @@ const validRequestId = value => text(value, 100) && /^[a-z0-9][a-z0-9-]{11,99}$/
 const validGrant = value => text(value, 1500) && /^[\w-]+\.[\w-]+$/.test(value);
 
 function registration(payload) {
-  const { book, occupation, name, email, institution = '', lang, requestId } = payload;
+  const { book, occupation, name, email, institution = '', lang, requestId, phone } = payload;
   if (!books.has(book) || !roles.has(occupation) || !text(name, 120) ||
+      !text(phone, 32) || !/^\d{7,20}$/.test(phone.replace(/[\u0660-\u0669]/g,c=>String(c.charCodeAt(0)-1632)).replace(/[\u06f0-\u06f9]/g,c=>String(c.charCodeAt(0)-1776)).replace(/[\s()+.\-]/g,'')) ||
       !text(email, 254) || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()) ||
       typeof institution !== 'string' || institution.length > 180 ||
       !validRequestId(requestId)) return null;
-  return { action: 'register', book, occupation, name: name.trim(), email: email.trim().toLowerCase(),
+  return { action: 'register', book, occupation, name: name.trim(), phone: phone.trim(), email: email.trim().toLowerCase(),
     institution: institution.trim(), lang: lang === 'en' ? 'en' : 'ar', requestId };
+}
+
+async function withTimeout(ms, operation) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), ms);
+  try { return await operation(controller.signal); }
+  finally { clearTimeout(timer); }
 }
 
 async function verifyChallenge(token, hostname, secret) {
   if (!text(token, 2048)) return false;
-  const result = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
-    method: 'POST', body: new URLSearchParams({ secret, response: token }),
-    redirect: 'error', signal: AbortSignal.timeout(8000),
+  const report = await withTimeout(8000, async signal => {
+    const result = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
+      method: 'POST', body: new URLSearchParams({ secret, response: token }), redirect: 'error', signal,
+    });
+    if (!result.ok) throw new Error('challenge_service');
+    return result.json();
   });
-  if (!result.ok) throw new Error('challenge_service');
-  const report = await result.json();
   return report.success === true && report.hostname === hostname && report.action === 'publication';
 }
 
@@ -71,17 +80,24 @@ async function appsScript(endpoint, secret, payload) {
   const address = new URL(endpoint);
   if (address.origin !== appsScriptHost || !/^\/macros\/s\/[\w-]+\/exec$/.test(address.pathname) ||
       address.search || address.hash || address.username || address.password) throw new Error('configuration');
-  const signal = AbortSignal.timeout(20000);
-  let result = await fetch(address, { method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ ...payload, gatewaySecret: secret }), redirect: 'manual', signal });
-  if (result.status === 302 || result.status === 303) {
-    const location = new URL(result.headers.get('location'), address);
-    if (location.origin !== googleResponseHost || location.username || location.password) throw new Error('upstream_redirect');
-    result = await fetch(location, { redirect: 'error', signal });
-  }
-  if (!result.ok) throw new Error('upstream');
-  return result.json();
+  return withTimeout(20000, async signal => {
+    let result = await fetch(address, { method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...payload, gatewaySecret: secret }), redirect: 'manual', signal
+    }).catch(() => { throw new Error('upstream_post'); });
+    let previous = address;
+    for (let hop = 0; [301, 302, 303, 307, 308].includes(result.status); hop++) {
+      const target = result.headers.get('location');
+      if (hop >= 4 || !target) throw new Error('upstream_redirect');
+      const location = new URL(target, previous);
+      if (location.origin !== googleResponseHost || location.username || location.password) throw new Error('upstream_redirect');
+      result = await fetch(location, { method: 'GET', redirect: 'manual', signal })
+        .catch(() => { throw new Error('upstream_get'); });
+      previous = location;
+    }
+    if (!result.ok) throw new Error('upstream_http_' + result.status);
+    return result.json().catch(() => { throw new Error('upstream_json'); });
+  });
 }
 
 async function publications(request, env, url) {
@@ -161,8 +177,9 @@ export default {
     if (url.pathname !== apiPath) return reply(404, { ok: false, error: 'not_found' });
     try {
       return await publications(request, env, url);
-    } catch {
-      console.warn('publication_gateway_upstream_failure');
+    } catch (error) {
+      const detail = /^(configuration|challenge_service|upstream_redirect|upstream_post|upstream_get|upstream_json|upstream_http_\d{3})$/.test(error?.message) ? error.message : error?.name;
+      console.warn('publication_gateway_upstream_failure', detail);
       return reply(502, { ok: false, error: 'unavailable' });
     }
   },
