@@ -68,8 +68,8 @@ async function verifyChallenge(token, hostname, secret) {
   if (!text(token, 2048)) return false;
   const report = await withTimeout(8000, async signal => {
     const result = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
-      method: 'POST', body: new URLSearchParams({ secret, response: token }), redirect: 'error', signal,
-    });
+      method: 'POST', body: new URLSearchParams({ secret, response: token }), redirect: 'manual', signal,
+    }).catch(() => { throw new Error('challenge_transport'); });
     if (!result.ok) throw new Error('challenge_service');
     return result.json();
   });
@@ -80,7 +80,7 @@ async function appsScript(endpoint, secret, payload) {
   const address = new URL(endpoint);
   if (address.origin !== appsScriptHost || !/^\/macros\/s\/[\w-]+\/exec$/.test(address.pathname) ||
       address.search || address.hash || address.username || address.password) throw new Error('configuration');
-  return withTimeout(20000, async signal => {
+  return withTimeout(35000, async signal => {
     let result = await fetch(address, { method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ...payload, gatewaySecret: secret }), redirect: 'manual', signal
@@ -178,7 +178,7 @@ export default {
     try {
       return await publications(request, env, url);
     } catch (error) {
-      const detail = /^(configuration|challenge_service|upstream_redirect|upstream_post|upstream_get|upstream_json|upstream_http_\d{3})$/.test(error?.message) ? error.message : error?.name;
+      const detail = /^(configuration|challenge_service|challenge_transport|upstream_redirect|upstream_post|upstream_get|upstream_json|upstream_http_\d{3})$/.test(error?.message) ? error.message : error?.name;
       console.warn('publication_gateway_upstream_failure', detail);
       return reply(502, { ok: false, error: 'unavailable' });
     }
