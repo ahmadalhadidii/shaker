@@ -25,7 +25,7 @@ function request(body) {
 }
 
 function registration(book = books[0]) {
-  return { action: 'register', book, requestId: 'fixture-id-00001', consent: true, lang: 'en',
+  return { action: 'register', book, requestId: 'fixture-id-00001', lang: 'en',
     name: 'Test Reader', email: 'reader@example.invalid', occupation: 'student', challenge: 'fixture' };
 }
 

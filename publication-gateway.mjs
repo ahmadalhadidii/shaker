@@ -47,13 +47,13 @@ const validRequestId = value => text(value, 100) && /^[a-z0-9][a-z0-9-]{11,99}$/
 const validGrant = value => text(value, 1500) && /^[\w-]+\.[\w-]+$/.test(value);
 
 function registration(payload) {
-  const { book, occupation, name, email, institution = '', lang, requestId, consent } = payload;
+  const { book, occupation, name, email, institution = '', lang, requestId } = payload;
   if (!books.has(book) || !roles.has(occupation) || !text(name, 120) ||
       !text(email, 254) || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()) ||
       typeof institution !== 'string' || institution.length > 180 ||
-      consent !== true || !validRequestId(requestId)) return null;
+      !validRequestId(requestId)) return null;
   return { action: 'register', book, occupation, name: name.trim(), email: email.trim().toLowerCase(),
-    institution: institution.trim(), lang: lang === 'en' ? 'en' : 'ar', requestId, consent };
+    institution: institution.trim(), lang: lang === 'en' ? 'en' : 'ar', requestId };
 }
 
 async function verifyChallenge(token, hostname, secret) {

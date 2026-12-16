@@ -154,7 +154,6 @@ function doPost(e) {
     if (!Object.prototype.hasOwnProperty.call(BOOKS,bookId) || !Object.prototype.hasOwnProperty.call(ROLES,occupation)) {
       throw new Error('Invalid selection');
     }
-    if (p.consent !== true) throw new Error('Consent required');
     const name = text_(p.name,120);
     const institution = p.institution ? text_(p.institution,180) : '';
     const email = text_(p.email,254).toLowerCase();
@@ -195,5 +194,5 @@ function doPost(e) {
 
 function appendRegistration_(sheet, requestId, bookId, name, email, occupation, institution, lang) {
   sheet.appendRow([requestId,new Date(),bookId,BOOKS[bookId].title,safeCell_(name),'',safeCell_(email),
-    ROLES[occupation],safeCell_(institution),lang,'Yes','Download authorized']);
+    ROLES[occupation],safeCell_(institution),lang,'','Download authorized']);
 }

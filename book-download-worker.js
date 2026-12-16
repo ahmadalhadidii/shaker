@@ -15,7 +15,7 @@ self.addEventListener('message',e=>{
 async function chunk(job,offset,signal){
  for(let attempt=0;attempt<3;attempt++){
   try{
-   const response=await fetch(ENDPOINT,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'chunk',token:job.token,offset}),redirect:'error',credentials:'omit',cache:'no-store',signal:AbortSignal.any([signal,AbortSignal.timeout(45000)])});
+   const response=await fetch(ENDPOINT,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'chunk',token:job.token,offset}),redirect:'error',credentials:'same-origin',cache:'no-store',signal:AbortSignal.any([signal,AbortSignal.timeout(45000)])});
    if(response.status===410)return Promise.reject(Error('Grant expired'));
    if(!response.ok)throw Error('HTTP '+response.status);
    const p=await response.json();
