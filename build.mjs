@@ -105,6 +105,7 @@ await emit('_headers', [
 await emit('index.html', html);
 await copy('assets/shaker-khulief.webp');
 await copy('assets/sh-k.svg');
+await cp(new URL('assets/articles/', root), new URL('assets/articles/', output), { recursive: true });
 await copy('book-download-worker.js');
 await emit('book-download-config.js', (await read('book-download-config.js')).replace("BOOK_TURNSTILE_SITE_KEY = '';",
   'BOOK_TURNSTILE_SITE_KEY = ' + JSON.stringify(siteKey) + ';'));
