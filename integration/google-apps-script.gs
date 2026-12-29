@@ -7,6 +7,7 @@
 const BOOKS = {
   'prompt-engineering': {title:'هندسة الموجهات', property:'BOOK_PROMPT_ENGINEERING_URL'},
   'design-concept': {title:'من الدليل إلى الفكرة التصميمية', property:'BOOK_DESIGN_CONCEPT_URL'},
+  'architectural-decision': {title:'القرار المعماري في العصر الرقمي', property:'BOOK_ARCHITECTURAL_DECISION_URL'},
   'digital-transformation': {title:'دليل التحول الرقمي والذكاء الاصطناعي', property:'BOOK_DIGITAL_TRANSFORMATION_URL'}
 };
 const ROLES = {student:'طالب جامعي',engineer:'مهندس يعمل',academic:'عضو هيئة تدريس جامعي'};

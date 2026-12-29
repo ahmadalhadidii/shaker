@@ -5,7 +5,7 @@ import { createHash, createHmac } from 'node:crypto';
 import vm from 'node:vm';
 import gateway from '../publication-gateway.mjs';
 
-const books = ['prompt-engineering', 'design-concept', 'digital-transformation'];
+const books = ['prompt-engineering', 'design-concept', 'digital-transformation', 'architectural-decision'];
 const pdf = Buffer.from('%PDF-1.4\nShaker test fixture\n%%EOF\n');
 const sharedSecret = 'local-fixture-secret-not-for-deployment';
 const origin = 'https://publication.example';
@@ -86,7 +86,7 @@ test('Apps Script authenticates the gateway, deduplicates and binds the opaque g
   const properties = new Map([
     ['GATEWAY_SHARED_SECRET', sharedSecret], ['DOWNLOAD_TOKEN_SECRET', 'local-grant-fixture'],
     ['SHEET_ID', 'private-sheet-fixture'], ...books.map((book, i) =>
-      [['BOOK_PROMPT_ENGINEERING_FILE_ID','BOOK_DESIGN_CONCEPT_FILE_ID','BOOK_DIGITAL_TRANSFORMATION_FILE_ID'][i],
+      [['BOOK_PROMPT_ENGINEERING_FILE_ID','BOOK_DESIGN_CONCEPT_FILE_ID','BOOK_DIGITAL_TRANSFORMATION_FILE_ID','BOOK_ARCHITECTURAL_DECISION_FILE_ID'][i],
        'private-drive-' + book]),
   ]);
   const sheet = {
@@ -141,7 +141,10 @@ test('Apps Script authenticates the gateway, deduplicates and binds the opaque g
     const result = post({ action: 'chunk', gatewaySecret: sharedSecret, token: grant.token, offset: 0 });
     assert.deepEqual(Buffer.from(result.base64, 'base64'), pdf);
   }
-  assert.equal(rows.length, 3);
+  assert.equal(rows.length, books.length);
+  assert.deepEqual(rows.map(row => row[2]), books);
+  assert.ok(rows.every(row => row[1] instanceof Date || Object.prototype.toString.call(row[1]) === '[object Date]'));
+  assert.match(rows.at(-1)[3], /القرار المعماري في العصر الرقمي/);
   assert.equal(rows[0][4], "'Test Reader");
   assert.equal(rows[0][5], "'+1 202 555 0100");
   assert.equal(rows[0][8], '');

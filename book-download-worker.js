@@ -8,7 +8,7 @@ self.addEventListener('message',e=>{
  const p=e.data||{},port=e.ports[0];
  if(p.type!=='book-download'||!port||!e.source?.url||new URL(e.source.url).origin!==self.location.origin)return;
  for(const [key,j] of jobs)if(j.expires<Date.now())jobs.delete(key);
- if(jobs.size>=20||!/^[a-z0-9-]{12,100}$/i.test(p.id)||typeof p.token!=='string'||p.token.length>1500||!Number.isSafeInteger(p.size)||p.size<5||p.size>100*1024*1024||!['prompt-engineering','design-concept','digital-transformation'].includes(p.book)){port.postMessage({ok:false});return}
+ if(jobs.size>=20||!/^[a-z0-9-]{12,100}$/i.test(p.id)||typeof p.token!=='string'||p.token.length>1500||!Number.isSafeInteger(p.size)||p.size<5||p.size>100*1024*1024||!['prompt-engineering','design-concept','digital-transformation','architectural-decision'].includes(p.book)){port.postMessage({ok:false});return}
  jobs.set(p.id,{token:p.token,size:p.size,book:p.book,expires:Date.now()+30000});
  port.postMessage({ok:true});
 });
