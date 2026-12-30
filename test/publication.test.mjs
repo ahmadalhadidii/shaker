@@ -148,6 +148,10 @@ test('authorized HTTP routes deliver complete PDFs, ranges, and browser handoff'
       assert.ok(!downloadPath.includes(token));
       const get = (route, headers = {}, method = 'GET') =>
         gateway.fetch(new Request(origin + downloadPath + route, { method, headers }), env);
+      const submit = (route, headers = {}) => gateway.fetch(new Request(origin + downloadPath + route, {
+        method: 'POST', headers: { Origin: 'null', 'Sec-Fetch-Site': 'same-origin', ...headers },
+        body: new URLSearchParams({ token }),
+      }), env);
       const authorized = { Cookie: cookie.split(';')[0] };
       const expected = files.get(book);
       assert.equal((await get('file')).status, 410);
@@ -160,6 +164,18 @@ test('authorized HTTP routes deliver complete PDFs, ranges, and browser handoff'
       assert.equal(file.headers.get('Content-Length'), String(expected.length));
       assert.deepEqual(Buffer.from(await file.arrayBuffer()), expected);
       assert.deepEqual(requested, [0, chunkSize]);
+      const attachment = await submit('file');
+      assert.equal(attachment.status, 200);
+      assert.match(attachment.headers.get('Content-Disposition'), /^attachment;/);
+      assert.deepEqual(Buffer.from(await attachment.arrayBuffer()), expected);
+      const inline = await submit('view');
+      assert.equal(inline.status, 200);
+      assert.match(inline.headers.get('Content-Disposition'), /^inline;/);
+      assert.deepEqual(Buffer.from(await inline.arrayBuffer()), expected);
+      assert.equal((await submit('file', { Origin: 'https://another.example', 'Sec-Fetch-Site': 'cross-site' })).status, 403);
+      const entry = await get('open');
+      assert.equal(entry.status, 200);
+      assert.match(await entry.text(), /method="post" action="\.\/file"/);
       const view = await get('view', { ...authorized, Range: 'bytes=-8' });
       assert.equal(view.status, 206);
       assert.match(view.headers.get('Content-Disposition'), /^inline;/);
@@ -175,7 +191,9 @@ test('authorized HTTP routes deliver complete PDFs, ranges, and browser handoff'
         fixtureGrant(book, expected.length, Date.now() - 1) })).status, 410);
       assert.equal((await get('file', { Cookie: authorized.Cookie.replace(/\.fixture$/, '.forged') })).status, 410);
       failOffset = 0;
-      assert.equal((await get('file', authorized)).status, 429);
+      const recovery = await submit('file');
+      assert.equal(recovery.status, 429);
+      assert.match(await recovery.text(), /name="token" value="[^"]+\.fixture"/);
       failOffset = chunkSize;
       const interrupted = await get('file', authorized);
       await assert.rejects(interrupted.arrayBuffer(), /PDF transfer interrupted/);

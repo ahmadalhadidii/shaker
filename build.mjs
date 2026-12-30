@@ -83,7 +83,7 @@ const csp = [
   "frame-ancestors 'none'",
   "base-uri 'none'",
   "object-src 'none'",
-  "form-action 'none'",
+  "form-action " + (origin ? origin + '/api/publications/download/' : "'self'"),
 ].join('; ');
 await emit('_headers', [
   '/*',

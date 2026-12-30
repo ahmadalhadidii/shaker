@@ -27,7 +27,7 @@ function reply(status, body) {
   } });
 }
 
-async function readPayload(request) {
+async function readBody(request, decode) {
   const reader = request.body?.getReader();
   if (!reader) return null;
   const buffer = new Uint8Array(maxRequestBytes);
@@ -43,13 +43,15 @@ async function readPayload(request) {
       buffer.set(value, used);
       used += value.length;
     }
-    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, used)));
+    return decode(new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, used)));
   } catch {
     return null;
   } finally {
     reader.releaseLock();
   }
 }
+
+const readPayload = request => readBody(request, JSON.parse);
 
 const text = (value, max) => typeof value === 'string' && value.trim().length > 0 && value.length <= max;
 const validRequestId = value => text(value, 100) && /^[a-z0-9][a-z0-9-]{11,99}$/i.test(value);
@@ -133,7 +135,7 @@ function setGrant(response, path, token, exp) {
   return response;
 }
 
-function downloadPage(status = 200) {
+function downloadPage(status = 200, token = '') {
   const nonce = crypto.randomUUID();
   const message = status === 410
     ? 'انتهت صلاحية رابط التنزيل أو لا يمكن استخدامه في هذا المتصفح. / This download link expired or is unavailable in this browser.'
@@ -143,27 +145,20 @@ function downloadPage(status = 200) {
   return new Response(`<!doctype html><html lang="ar"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>PDF</title><p id="status" role="status">${message}</p>
-<p><a href="./file">تنزيل PDF / Download PDF</a></p>
-<p><a href="./view">فتح PDF / View PDF</a></p>
+<form method="post" action="./file" ${token ? '' : 'hidden'}>
+<input type="hidden" name="token" value="${token}">
+<p><button type="submit">تنزيل PDF / Download PDF</button></p>
+<p><button type="submit" formaction="./view">فتح PDF / View PDF</button></p>
+</form>
+<p><a id="external" href="./open${token ? '#' + token : ''}" ${token ? '' : 'hidden'}>فتح الرابط في متصفح خارجي / Open link in an external browser</a></p>
 <script nonce="${nonce}">
-(async () => {
+(() => {
   const token = location.pathname.endsWith('/open') && location.hash.slice(1);
   if (!token) return;
-  const links = document.querySelectorAll('a');
-  for (const link of links) link.hidden = true;
-  const status = document.getElementById('status');
-  status.textContent = 'جارٍ تجهيز الرابط… / Preparing your download link…';
-  try {
-    const response = await fetch(location.pathname, {
-      method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({token}), redirect: 'error', cache: 'no-store'
-    });
-    if (!response.ok) throw new Error();
-    status.textContent = 'اختر تنزيل الملف أو فتحه. إذا لم يعمل، افتح رابط هذه الصفحة في متصفح خارجي. / Download or view the PDF. If your app blocks it, open this page’s link in an external browser.';
-    for (const link of links) link.hidden = false;
-  } catch {
-    status.textContent = 'تعذّر فتح الرابط. أعد تحميل الصفحة للمحاولة. / Could not open the link. Reload to retry.';
-  }
+  const form = document.querySelector('form');
+  form.elements.token.value = token;
+  form.hidden = false;
+  document.getElementById('status').textContent = 'اختر تنزيل الملف أو فتحه. إذا لم يعمل، افتح رابط هذه الصفحة في متصفح خارجي. / Download or view the PDF. If your app blocks it, open this page’s link in an external browser.';
 })();
 </script></html>`, {
     status,
@@ -171,7 +166,7 @@ function downloadPage(status = 200) {
       ...fileHeaders,
       'Content-Type': 'text/html; charset=utf-8',
       'Content-Security-Policy': "default-src 'none'; script-src 'nonce-" + nonce +
-        "'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+        "'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
       'X-Frame-Options': 'DENY',
     },
   });
@@ -206,13 +201,31 @@ async function download(request, env, url, match) {
     if (!grant) return reply(410, { ok: false, error: 'grant_invalid' });
     return setGrant(reply(200, { ok: true }), path, token, grant.exp);
   }
-  if (request.method !== 'GET' && request.method !== 'HEAD') return reply(405, { ok: false, error: 'method' });
-  const token = request.headers.get('cookie')?.split(';').map(part => part.trim())
-    .find(part => part.startsWith(grantCookie + '='))?.slice(grantCookie.length + 1);
+  const fromForm = request.method === 'POST';
+  if (!fromForm && request.method !== 'GET' && request.method !== 'HEAD') return reply(405, { ok: false, error: 'method' });
+  let token;
+  if (fromForm) {
+    const origin = request.headers.get('origin');
+    // Native form navigations can serialize Origin as null under no-referrer.
+    // POST authorization is supplied only in the body, never inferred from cookies.
+    if ((origin && origin !== 'null' && origin !== url.origin) ||
+        request.headers.get('sec-fetch-site') === 'cross-site' ||
+        request.headers.get('content-type')?.split(';')[0].trim() !== 'application/x-www-form-urlencoded') {
+      return reply(403, { ok: false, error: 'origin' });
+    }
+    token = await readBody(request, body => new URLSearchParams(body).get('token'));
+  } else {
+    token = request.headers.get('cookie')?.split(';').map(part => part.trim())
+      .find(part => part.startsWith(grantCookie + '='))?.slice(grantCookie.length + 1);
+  }
+  const source = fromForm ? 'form' : 'cookie';
   const grant = grantDetails(token, book);
-  if (!grant) return downloadPage(410);
+  if (!grant) {
+    console.info('publication_pdf', action, source, token ? 'invalid_or_expired' : 'missing_grant');
+    return downloadPage(410);
+  }
   if (!env.APPS_SCRIPT_URL || !(env.APPS_SCRIPT_GATEWAY_SECRET?.length >= 32) || !env.DOWNLOAD_LIMIT) {
-    return downloadPage(503);
+    return downloadPage(503, token);
   }
   const client = request.headers.get('CF-Connecting-IP') || 'local';
   const signature = token.split('.')[1];
@@ -239,11 +252,14 @@ async function download(request, env, url, match) {
     first = await getChunk(offset);
   } catch {
     cleanup();
-    return downloadPage(502);
+    console.warn('publication_pdf', action, source, 'upstream_before_body');
+    return downloadPage(502, token);
   }
   if (!first.bytes) {
     cleanup();
-    return downloadPage(first.error === 'grant_invalid' ? 410 : first.error === 'busy' ? 429 : 502);
+    const status = first.error === 'grant_invalid' ? 410 : first.error === 'busy' ? 429 : 502;
+    console.info('publication_pdf', action, source, status);
+    return downloadPage(status, status === 410 ? '' : token);
   }
   const headers = new Headers({
     ...fileHeaders,
@@ -269,14 +285,20 @@ async function download(request, env, url, match) {
         position += chunkBytes;
         if (position > end) {
           cleanup();
+          console.info('publication_pdf', action, source, 'body_complete');
           controller.close();
         }
       } catch {
         cleanup();
+        console.warn('publication_pdf', action, source, 'body_interrupted');
         controller.error(new Error('PDF transfer interrupted'));
       }
     },
-    cancel() { cancel(); cleanup(); },
+    cancel() {
+      cancel();
+      cleanup();
+      console.info('publication_pdf', action, source, 'body_cancelled');
+    },
   }, { highWaterMark: 0 });
   const body = typeof FixedLengthStream === 'function'
     ? stream.pipeThrough(new FixedLengthStream(end - start + 1)) : stream;
