@@ -6,7 +6,7 @@ export function isArchiveVideo(path) {
   return videoPath.test(path);
 }
 
-function parseRange(header, size) {
+export function parseRange(header, size) {
   const match = /^bytes=(\d*)-(\d*)$/i.exec(header);
   if (!match || (!match[1] && !match[2])) return null;
   if (!match[1]) {

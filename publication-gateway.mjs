@@ -1,4 +1,4 @@
-import { isArchiveVideo, serveArchiveVideo } from './archive-video.mjs';
+import { isArchiveVideo, parseRange, serveArchiveVideo } from './archive-video.mjs';
 
 const apiPath = '/api/publications';
 const maxRequestBytes = 8192;
@@ -9,6 +9,15 @@ const roles = new Set(['student', 'engineer', 'academic']);
 const appsScriptHost = 'https://script.google.com';
 const googleResponseHost = 'https://script.googleusercontent.com';
 let verifiedUpstream;
+
+const downloadPath = apiPath + '/download/';
+const downloadRoute = /^\/api\/publications\/download\/([a-z-]+)\/([a-f0-9-]{36})\/(file|view|open)$/;
+const grantCookie = '__Secure-publication-grant';
+const fileHeaders = {
+  'Cache-Control': 'private, no-store',
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'no-referrer',
+};
 
 function reply(status, body) {
   return Response.json(body, { status, headers: {
@@ -57,11 +66,17 @@ function registration(payload) {
     institution: institution.trim(), lang: lang === 'en' ? 'en' : 'ar', requestId };
 }
 
-async function withTimeout(ms, operation) {
+async function withTimeout(ms, operation, cancellation) {
   const controller = new AbortController();
+  const abort = () => controller.abort();
+  cancellation?.addEventListener('abort', abort, { once: true });
+  if (cancellation?.aborted) abort();
   const timer = setTimeout(() => controller.abort(), ms);
   try { return await operation(controller.signal); }
-  finally { clearTimeout(timer); }
+  finally {
+    clearTimeout(timer);
+    cancellation?.removeEventListener('abort', abort);
+  }
 }
 
 async function verifyChallenge(token, hostname, secret) {
@@ -76,7 +91,7 @@ async function verifyChallenge(token, hostname, secret) {
   return report.success === true && report.hostname === hostname && report.action === 'publication';
 }
 
-async function appsScript(endpoint, secret, payload) {
+async function appsScript(endpoint, secret, payload, cancellation) {
   const address = new URL(endpoint);
   if (address.origin !== appsScriptHost || !/^\/macros\/s\/[\w-]+\/exec$/.test(address.pathname) ||
       address.search || address.hash || address.username || address.password) throw new Error('configuration');
@@ -97,13 +112,193 @@ async function appsScript(endpoint, secret, payload) {
     }
     if (!result.ok) throw new Error('upstream_http_' + result.status);
     return result.json().catch(() => { throw new Error('upstream_json'); });
+  }, cancellation);
+}
+
+// Only Apps Script authenticates the signed grant and binds it to the private Drive file.
+function grantDetails(token, book) {
+  if (!validGrant(token)) return null;
+  try {
+    const { bookId, size, exp } = JSON.parse(atob(token.split('.')[0].replace(/-/g, '+').replace(/_/g, '/')));
+    if (bookId === book && Number.isSafeInteger(exp) && exp > Date.now() &&
+        Number.isSafeInteger(size) && size >= 5 && size <= maxPDFBytes) return { size, exp };
+  } catch {}
+  return null;
+}
+
+function setGrant(response, path, token, exp) {
+  const maxAge = Math.max(0, Math.min(1200, Math.ceil((exp - Date.now()) / 1000)));
+  response.headers.set('Set-Cookie',
+    grantCookie + '=' + token + '; Path=' + path + '; Max-Age=' + maxAge + '; Secure; HttpOnly; SameSite=Strict');
+  return response;
+}
+
+function downloadPage(status = 200) {
+  const nonce = crypto.randomUUID();
+  const message = status === 410
+    ? 'انتهت صلاحية رابط التنزيل أو لا يمكن استخدامه في هذا المتصفح. / This download link expired or is unavailable in this browser.'
+    : status === 200
+      ? 'اختر تنزيل الملف أو فتحه. / Choose to download or view the PDF.'
+      : 'تعذّر تجهيز الملف مؤقتًا. حاول مرة أخرى. / The PDF is temporarily unavailable. Please try again.';
+  return new Response(`<!doctype html><html lang="ar"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PDF</title><p id="status" role="status">${message}</p>
+<p><a href="./file">تنزيل PDF / Download PDF</a></p>
+<p><a href="./view">فتح PDF / View PDF</a></p>
+<script nonce="${nonce}">
+(async () => {
+  const token = location.pathname.endsWith('/open') && location.hash.slice(1);
+  if (!token) return;
+  const links = document.querySelectorAll('a');
+  for (const link of links) link.hidden = true;
+  const status = document.getElementById('status');
+  status.textContent = 'جارٍ تجهيز الرابط… / Preparing your download link…';
+  try {
+    const response = await fetch(location.pathname, {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({token}), redirect: 'error', cache: 'no-store'
+    });
+    if (!response.ok) throw new Error();
+    status.textContent = 'اختر تنزيل الملف أو فتحه. إذا لم يعمل، افتح رابط هذه الصفحة في متصفح خارجي. / Download or view the PDF. If your app blocks it, open this page’s link in an external browser.';
+    for (const link of links) link.hidden = false;
+  } catch {
+    status.textContent = 'تعذّر فتح الرابط. أعد تحميل الصفحة للمحاولة. / Could not open the link. Reload to retry.';
+  }
+})();
+</script></html>`, {
+    status,
+    headers: {
+      ...fileHeaders,
+      'Content-Type': 'text/html; charset=utf-8',
+      'Content-Security-Policy': "default-src 'none'; script-src 'nonce-" + nonce +
+        "'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+      'X-Frame-Options': 'DENY',
+    },
   });
+}
+
+async function downloadChunk(env, token, offset, size, signal) {
+  const result = await appsScript(env.APPS_SCRIPT_URL, env.APPS_SCRIPT_GATEWAY_SECRET,
+    { action: 'chunk', token, offset }, signal);
+  if (result.ok !== true) return { error: result.error };
+  const length = Math.min(chunkBytes, size - offset);
+  if (result.offset !== offset || !text(result.base64, Math.ceil(length / 3) * 4)) throw new Error('Invalid PDF chunk');
+  const bytes = typeof Uint8Array.fromBase64 === 'function'
+    ? Uint8Array.fromBase64(result.base64) : Uint8Array.from(atob(result.base64), char => char.charCodeAt(0));
+  if (bytes.length !== length || (offset === 0 && String.fromCharCode(...bytes.subarray(0, 5)) !== '%PDF-')) {
+    throw new Error('Invalid PDF bytes');
+  }
+  return { bytes };
+}
+
+async function download(request, env, url, match) {
+  const [, book, , action] = match;
+  if (!books.has(book) || url.origin !== env.PUBLICATION_ORIGIN) return reply(404, { ok: false, error: 'not_found' });
+  const path = url.pathname.slice(0, -action.length);
+  if (action === 'open') {
+    if (request.method === 'GET') return downloadPage();
+    if (request.method !== 'POST') return reply(405, { ok: false, error: 'method' });
+    if (blockedOrigin(request, url) || request.headers.get('content-type') !== 'application/json') {
+      return reply(403, { ok: false, error: 'origin' });
+    }
+    const token = (await readPayload(request))?.token;
+    const grant = grantDetails(token, book);
+    if (!grant) return reply(410, { ok: false, error: 'grant_invalid' });
+    return setGrant(reply(200, { ok: true }), path, token, grant.exp);
+  }
+  if (request.method !== 'GET' && request.method !== 'HEAD') return reply(405, { ok: false, error: 'method' });
+  const token = request.headers.get('cookie')?.split(';').map(part => part.trim())
+    .find(part => part.startsWith(grantCookie + '='))?.slice(grantCookie.length + 1);
+  const grant = grantDetails(token, book);
+  if (!grant) return downloadPage(410);
+  if (!env.APPS_SCRIPT_URL || !(env.APPS_SCRIPT_GATEWAY_SECRET?.length >= 32) || !env.DOWNLOAD_LIMIT) {
+    return downloadPage(503);
+  }
+  const client = request.headers.get('CF-Connecting-IP') || 'local';
+  const signature = token.split('.')[1];
+  const { size } = grant;
+  const range = request.headers.get('Range');
+  const bounds = range && !request.headers.has('If-Range') ? parseRange(range, size) : null;
+  if (bounds === false) {
+    return new Response(null, { status: 416, headers: { ...fileHeaders, 'Content-Range': 'bytes */' + size } });
+  }
+  const { start, end } = bounds || { start: 0, end: size - 1 };
+  const offset = Math.floor(start / chunkBytes) * chunkBytes;
+  const abort = new AbortController();
+  const cancel = () => abort.abort();
+  request.signal.addEventListener('abort', cancel, { once: true });
+  if (request.signal.aborted) cancel();
+  const cleanup = () => request.signal.removeEventListener('abort', cancel);
+  const getChunk = async position => {
+    if (!await downloadBudget(env, client, signature)) return { error: 'busy' };
+    return downloadChunk(env, token, position, size, abort.signal);
+  };
+  let first;
+  try {
+    // Validate authorization before returning PDF headers. Never start a fake download.
+    first = await getChunk(offset);
+  } catch {
+    cleanup();
+    return downloadPage(502);
+  }
+  if (!first.bytes) {
+    cleanup();
+    return downloadPage(first.error === 'grant_invalid' ? 410 : first.error === 'busy' ? 429 : 502);
+  }
+  const headers = new Headers({
+    ...fileHeaders,
+    'Content-Type': 'application/pdf',
+    'Content-Disposition': (action === 'view' ? 'inline' : 'attachment') + '; filename="' + book + '.pdf"',
+    'Accept-Ranges': 'bytes',
+    'Content-Length': String(end - start + 1),
+  });
+  if (bounds) headers.set('Content-Range', 'bytes ' + start + '-' + end + '/' + size);
+  const status = bounds ? 206 : 200;
+  if (request.method === 'HEAD') {
+    cleanup();
+    return new Response(null, { status, headers });
+  }
+  let position = offset;
+  const stream = new ReadableStream({
+    async pull(controller) {
+      try {
+        const part = first || await getChunk(position);
+        first = null;
+        if (!part.bytes) throw new Error('PDF transfer interrupted');
+        controller.enqueue(part.bytes.subarray(Math.max(0, start - position), end + 1 - position));
+        position += chunkBytes;
+        if (position > end) {
+          cleanup();
+          controller.close();
+        }
+      } catch {
+        cleanup();
+        controller.error(new Error('PDF transfer interrupted'));
+      }
+    },
+    cancel() { cancel(); cleanup(); },
+  }, { highWaterMark: 0 });
+  const body = typeof FixedLengthStream === 'function'
+    ? stream.pipeThrough(new FixedLengthStream(end - start + 1)) : stream;
+  return new Response(body, { status, headers });
+}
+
+function blockedOrigin(request, url) {
+  const origin = request.headers.get('origin');
+  return (origin && origin !== url.origin) || request.headers.get('sec-fetch-site') === 'cross-site';
+}
+
+async function downloadBudget(env, client, signature) {
+  const [perClient, perGrant] = await Promise.all([
+    env.DOWNLOAD_LIMIT.limit({ key: 'ip:' + client }),
+    env.DOWNLOAD_LIMIT.limit({ key: 'grant:' + signature }),
+  ]);
+  return perClient.success && perGrant.success;
 }
 
 async function publications(request, env, url) {
   if (request.method !== 'POST') return reply(405, { ok: false, error: 'method' });
-  const origin = request.headers.get('origin');
-  if ((origin && origin !== url.origin) || request.headers.get('sec-fetch-site') === 'cross-site') {
+  if (blockedOrigin(request, url)) {
     return reply(403, { ok: false, error: 'origin' });
   }
   if (request.headers.get('content-type')?.split(';')[0].trim() !== 'application/json') {
@@ -126,11 +321,7 @@ async function publications(request, env, url) {
     if (!validGrant(token) || !Number.isSafeInteger(offset) || offset < 0 ||
         offset >= maxPDFBytes || offset % chunkBytes !== 0) return reply(400, { ok: false, error: 'invalid_request' });
     const signature = token.split('.')[1];
-    const [perClient, perGrant] = await Promise.all([
-      env.DOWNLOAD_LIMIT.limit({ key: 'ip:' + client }),
-      env.DOWNLOAD_LIMIT.limit({ key: 'grant:' + signature }),
-    ]);
-    if (!perClient.success || !perGrant.success) return reply(429, { ok: false, error: 'busy' });
+    if (!await downloadBudget(env, client, signature)) return reply(429, { ok: false, error: 'busy' });
     input = { action: 'chunk', token, offset };
   } else if (payload.action === 'register') {
     input = registration(payload);
@@ -166,8 +357,11 @@ async function publications(request, env, url) {
   if (result.requestId !== input.requestId || !validGrant(result.token) ||
       !Number.isSafeInteger(result.size) || result.size < 5 || result.size > maxPDFBytes ||
       result.chunkSize !== chunkBytes) return reply(502, { ok: false, error: 'unavailable' });
-  return reply(200, { ok: true, requestId: result.requestId, token: result.token,
-    size: result.size, chunkSize: result.chunkSize });
+  const grant = grantDetails(result.token, input.book);
+  if (!grant || grant.size !== result.size) return reply(502, { ok: false, error: 'unavailable' });
+  const path = downloadPath + input.book + '/' + crypto.randomUUID() + '/';
+  return setGrant(reply(200, { ok: true, requestId: result.requestId, token: result.token,
+    size: result.size, chunkSize: result.chunkSize, downloadPath: path }), path, result.token, grant.exp);
 }
 
 export default {
@@ -181,9 +375,11 @@ export default {
       return env.ASSETS.fetch(request);
     }
     if (isArchiveVideo(url.pathname)) return serveArchiveVideo(request, env.ASSETS);
-    if (url.pathname !== apiPath) return reply(404, { ok: false, error: 'not_found' });
     try {
-      return await publications(request, env, url);
+      if (url.pathname === apiPath) return await publications(request, env, url);
+      const match = downloadRoute.exec(url.pathname);
+      if (match) return await download(request, env, url, match);
+      return reply(404, { ok: false, error: 'not_found' });
     } catch (error) {
       const detail = /^(configuration|challenge_service|challenge_transport|upstream_redirect|upstream_post|upstream_get|upstream_json|upstream_http_\d{3})$/.test(error?.message) ? error.message : error?.name;
       console.warn('publication_gateway_upstream_failure', detail);

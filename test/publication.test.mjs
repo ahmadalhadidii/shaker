@@ -7,6 +7,9 @@ import gateway from '../publication-gateway.mjs';
 
 const books = ['prompt-engineering', 'design-concept', 'digital-transformation', 'architectural-decision'];
 const pdf = Buffer.from('%PDF-1.4\nShaker test fixture\n%%EOF\n');
+const chunkSize = 4 * 1024 * 1024;
+const fixtureGrant = (bookId, size, exp = Date.now() + 60000) =>
+  Buffer.from(JSON.stringify({ bookId, size, exp })).toString('base64url') + '.fixture';
 const sharedSecret = 'local-fixture-secret-not-for-deployment';
 const origin = 'https://publication.example';
 const env = {
@@ -78,7 +81,7 @@ test('gateway handles registration and chunks for every publication and masks up
     if (input.action === 'chunk') return input.token === 'expired.fixture'
       ? Response.json({ ok: false, error: 'grant_invalid' })
       : Response.json({ ok: true, offset: input.offset, base64: pdf.toString('base64'), internal: 'masked' });
-    return Response.json({ ok: true, requestId: input.requestId, token: 'grant.fixture',
+    return Response.json({ ok: true, requestId: input.requestId, token: fixtureGrant(input.book, pdf.length),
       size: pdf.length, chunkSize: 4194304, privateEmail: 'masked' });
   };
   try {
@@ -99,6 +102,86 @@ test('gateway handles registration and chunks for every publication and masks up
     assert.equal((await gateway.fetch(request(registration()), { ...env,
       REGISTRATION_LIMIT: { limit: async () => ({ success: false }) } })).status, 429);
     assert.equal((await gateway.fetch(request({ action: 'chunk', token: 'expired.fixture', offset: 0 }), env)).status, 410);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test('authorized HTTP routes deliver complete PDFs, ranges, and browser handoff', async () => {
+  const files = new Map(books.map(book =>
+    [book, Buffer.concat([Buffer.from('%PDF-1.7\n' + book), Buffer.alloc(chunkSize, 42)])]));
+  const originalFetch = globalThis.fetch;
+  let input;
+  let failOffset = -1;
+  let requested = [];
+  globalThis.fetch = async (url, options) => {
+    const host = new URL(url).hostname;
+    if (host === 'challenges.cloudflare.com') {
+      return Response.json({ success: true, hostname: 'publication.example', action: 'publication' });
+    }
+    if (host === 'script.google.com') {
+      input = JSON.parse(options.body);
+      assert.equal(input.gatewaySecret, sharedSecret);
+      return new Response(null, { status: 302, headers: { Location: 'https://script.googleusercontent.com/response' } });
+    }
+    assert.equal(host, 'script.googleusercontent.com');
+    if (input.action === 'health') return Response.json({ ok: true, protocol: 'gateway-v1' });
+    if (input.action === 'register') {
+      const size = files.get(input.book).length;
+      return Response.json({ ok: true, requestId: input.requestId, size, chunkSize,
+        token: fixtureGrant(input.book, size) });
+    }
+    const claims = JSON.parse(Buffer.from(input.token.split('.')[0], 'base64url'));
+    requested.push(input.offset);
+    if (!input.token.endsWith('.fixture')) return Response.json({ ok: false, error: 'grant_invalid' });
+    if (input.offset === failOffset) return Response.json({ ok: false, error: 'busy' });
+    const bytes = files.get(claims.bookId).subarray(input.offset, input.offset + chunkSize);
+    return Response.json({ ok: true, offset: input.offset, base64: bytes.toString('base64') });
+  };
+
+  try {
+    for (const book of books) {
+      const response = await gateway.fetch(request(registration(book)), env);
+      assert.equal(response.status, 200);
+      const { token, downloadPath } = await response.json();
+      const cookie = response.headers.get('Set-Cookie');
+      assert.match(cookie, /; Secure; HttpOnly; SameSite=Strict$/);
+      assert.ok(cookie.includes('; Path=' + downloadPath + ';'));
+      assert.ok(!downloadPath.includes(token));
+      const get = (route, headers = {}, method = 'GET') =>
+        gateway.fetch(new Request(origin + downloadPath + route, { method, headers }), env);
+      const authorized = { Cookie: cookie.split(';')[0] };
+      const expected = files.get(book);
+      assert.equal((await get('file')).status, 410);
+      requested = [];
+      const file = await get('file', authorized);
+      assert.deepEqual(requested, [0]);
+      assert.equal(file.status, 200);
+      assert.equal(file.headers.get('Content-Type'), 'application/pdf');
+      assert.equal(file.headers.get('Content-Disposition'), 'attachment; filename="' + book + '.pdf"');
+      assert.equal(file.headers.get('Content-Length'), String(expected.length));
+      assert.deepEqual(Buffer.from(await file.arrayBuffer()), expected);
+      assert.deepEqual(requested, [0, chunkSize]);
+      const view = await get('view', { ...authorized, Range: 'bytes=-8' });
+      assert.equal(view.status, 206);
+      assert.match(view.headers.get('Content-Disposition'), /^inline;/);
+      assert.deepEqual(Buffer.from(await view.arrayBuffer()), expected.subarray(-8));
+      assert.equal((await get('file', { ...authorized, Range: 'bytes=999999999-' })).status, 416);
+      const handoff = await gateway.fetch(new Request(origin + downloadPath + 'open', {
+        method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token }),
+      }), env);
+      assert.equal(handoff.status, 200);
+      assert.equal(handoff.headers.get('Set-Cookie').split(';')[0], authorized.Cookie);
+      assert.equal((await get('file', { Cookie: '__Secure-publication-grant=' +
+        fixtureGrant(book, expected.length, Date.now() - 1) })).status, 410);
+      assert.equal((await get('file', { Cookie: authorized.Cookie.replace(/\.fixture$/, '.forged') })).status, 410);
+      failOffset = 0;
+      assert.equal((await get('file', authorized)).status, 429);
+      failOffset = chunkSize;
+      const interrupted = await get('file', authorized);
+      await assert.rejects(interrupted.arrayBuffer(), /PDF transfer interrupted/);
+      failOffset = -1;
+      assert.deepEqual(Buffer.from(await (await get('file', authorized)).arrayBuffer()), expected);
+    }
   } finally { globalThis.fetch = originalFetch; }
 });
 
