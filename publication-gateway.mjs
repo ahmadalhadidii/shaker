@@ -173,6 +173,13 @@ async function publications(request, env, url) {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    if (url.pathname === '/' || url.pathname === '/index.html') {
+      if ((request.method === 'GET' || request.method === 'HEAD') &&
+          url.origin === 'https://www.shakerkhulief.com' && env.PUBLICATION_ORIGIN === 'https://shakerkhulief.com') {
+        return Response.redirect('https://shakerkhulief.com' + url.pathname + url.search, 308);
+      }
+      return env.ASSETS.fetch(request);
+    }
     if (isArchiveVideo(url.pathname)) return serveArchiveVideo(request, env.ASSETS);
     if (url.pathname !== apiPath) return reply(404, { ok: false, error: 'not_found' });
     try {

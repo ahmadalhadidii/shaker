@@ -14,9 +14,13 @@ self.addEventListener('message',e=>{
 });
 async function chunk(job,offset,signal){
  for(let attempt=0;attempt<3;attempt++){
+  const controller=new AbortController(),abort=()=>controller.abort();
+  signal.addEventListener('abort',abort,{once:true});
+  if(signal.aborted)abort();
+  const timer=setTimeout(abort,45000);
   try{
-   const response=await fetch(ENDPOINT,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'chunk',token:job.token,offset}),redirect:'error',credentials:'same-origin',cache:'no-store',signal:AbortSignal.any([signal,AbortSignal.timeout(45000)])});
-   if(response.status===410)return Promise.reject(Error('Grant expired'));
+   const response=await fetch(ENDPOINT,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'chunk',token:job.token,offset}),redirect:'error',credentials:'same-origin',cache:'no-store',signal:controller.signal});
+   if(response.status===410||response.status===429)return Promise.reject(Error('Download unavailable'));
    if(!response.ok)throw Error('HTTP '+response.status);
    const p=await response.json();
    if(p.ok!==true||p.offset!==offset||typeof p.base64!=='string')throw Error('Invalid chunk');
@@ -25,6 +29,7 @@ async function chunk(job,offset,signal){
    const bytes=new Uint8Array(raw.length);for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i);
    return bytes;
   }catch(err){if(attempt===2||signal.aborted)throw err;await new Promise(r=>setTimeout(r,250*(attempt+1)))}
+  finally{clearTimeout(timer);signal.removeEventListener('abort',abort)}
  }
 }
 self.addEventListener('fetch',e=>{

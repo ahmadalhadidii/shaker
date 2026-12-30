@@ -29,6 +29,28 @@ function registration(book = books[0]) {
     name: 'Test Reader', phone: '+1 202 555 0100', email: 'reader@example.invalid', occupation: 'student', challenge: 'fixture' };
 }
 
+test('publication page referrals reach the canonical host without redirecting API requests', async () => {
+  const apex = 'https://shakerkhulief.com';
+  const alias = 'https://www.shakerkhulief.com';
+  const production = { ...env, PUBLICATION_ORIGIN: apex,
+    ASSETS: { fetch: request => new Response(request.url) } };
+  const suffix = '?fbclid=fixture&utm_source=external';
+  for (const path of ['/', '/index.html']) {
+    const response = await gateway.fetch(new Request(alias + path + suffix), production);
+    assert.equal(response.status, 308);
+    assert.equal(response.headers.get('location'), apex + path + suffix);
+    const canonical = await gateway.fetch(new Request(apex + path + suffix), production);
+    assert.equal(await canonical.text(), apex + path + suffix);
+  }
+  const crossSite = new Request(apex + '/api/publications', {
+    method: 'POST', headers: { Origin: alias, 'Sec-Fetch-Site': 'cross-site', 'Content-Type': 'application/json' },
+    body: JSON.stringify(registration()),
+  });
+  const blocked = await gateway.fetch(crossSite, production);
+  assert.equal(blocked.status, 403);
+  assert.equal((await blocked.json()).error, 'origin');
+});
+
 test('gateway handles registration and chunks for every publication and masks upstream data', async () => {
   const originalFetch = globalThis.fetch;
   const calls = [];
